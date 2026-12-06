@@ -623,18 +623,27 @@ def save_feedback(conversation_id, value):
         return result.fetchone() is not None
 
 
+
 def recent_conversations(limit=5):
+
     with get_conn() as conn:
         return conn.execute(
             """
-            SELECT id, question, model, cost_usd,
-                feedback, created_at
+            SELECT
+                id,
+                question,
+                answer,
+                model,
+                cost_usd,
+                feedback,
+                created_at
             FROM conversations
             ORDER BY id DESC
             LIMIT %s
             """,
             (limit,),
         ).fetchall()
+
 
 
 # -------------------------

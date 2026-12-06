@@ -1,49 +1,81 @@
+
 import ReactMarkdown from 'react-markdown'
 
-// Shows one answer: the text, the closest recipes, cost/speed details, and the 👍/👎 buttons.
+// Displays the generated answer, retrieved recipes,
+// usage details, and feedback buttons.
+
 export default function Answer({ result, rating, onRate }) {
-  const { id, answer, sources, no_match, model, prompt_tokens, completion_tokens, cost, seconds, warning } = result
+
+  const {
+    id,
+    answer,
+    sources = [],
+    model,
+    prompt_tokens,
+    completion_tokens,
+    cost,
+    seconds
+  } = result
 
   return (
     <section className="card" aria-live="polite">
-      {warning && <div className="banner warn">{warning}</div>}
 
-      {/* LLMs write markdown (**bold**, numbered lists), so we render it instead of showing the symbols */}
+      {/* Generated answer */}
       <div className="answer">
-        <ReactMarkdown>{answer}</ReactMarkdown>
+        <ReactMarkdown>{answer || ''}</ReactMarkdown>
       </div>
 
+      {/* Retrieved recipe sources */}
       {sources.length > 0 && (
         <>
-          <h2>Closest matching recipes</h2>
+          <h2>Matching recipes</h2>
+
           <ul className="sources">
             {sources.map((s) => (
               <li key={s.id}>
-                {s.title} <span className="muted">distance {s.distance.toFixed(2)}</span>
+                {s.title}
               </li>
             ))}
           </ul>
         </>
       )}
 
-      {!no_match && (
-        <p className="meta">
-          {model} · {prompt_tokens}+{completion_tokens} tokens ·{' '}
-          {cost === null ? 'cost unknown' : `$${cost.toFixed(5)}`} · {seconds.toFixed(1)}s
-        </p>
-      )}
+      {/* Usage information */}
+      <p className="meta">
+        {model || 'Unknown model'}
+        {' · '}
+        {prompt_tokens ?? 0}+{completion_tokens ?? 0} tokens
+        {' · '}
+        {cost == null ? 'cost unknown' : `$${Number(cost).toFixed(5)}`}
+        {' · '}
+        {seconds == null ? 'N/A' : `${Number(seconds).toFixed(1)}s`}
+      </p>
 
-      {id && !no_match && (
+      {/* User feedback */}
+      {id && (
         <div className="rating">
           <span>Was this helpful?</span>
-          <button type="button" aria-label="Helpful" aria-pressed={rating === 1} onClick={() => onRate(1)}>
+
+          <button
+            type="button"
+            aria-label="Helpful"
+            aria-pressed={rating === 1}
+            onClick={() => onRate(1)}
+          >
             👍
           </button>
-          <button type="button" aria-label="Not helpful" aria-pressed={rating === -1} onClick={() => onRate(-1)}>
+
+          <button
+            type="button"
+            aria-label="Not helpful"
+            aria-pressed={rating === -1}
+            onClick={() => onRate(-1)}
+          >
             👎
           </button>
         </div>
       )}
+
     </section>
   )
 }

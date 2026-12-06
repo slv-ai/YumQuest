@@ -78,13 +78,16 @@ class AskResponse(BaseModel):
     seconds: float
 
 
+
 class HistoryItem(BaseModel):
     id: int
     question: str
+    answer: str
     model: str | None
     cost: float | None
     feedback: int | None
     created_at: str
+
 
 
 # -------------------------
@@ -199,6 +202,7 @@ def feedback(req: FeedbackRequest):
 # History endpoint
 # -------------------------
 
+
 @app.get(
     "/api/history",
     response_model=list[HistoryItem]
@@ -216,6 +220,7 @@ def history(
         {
             "id": cid,
             "question": question,
+            "answer": answer,
             "model": model,
             "cost": float(cost) if cost is not None else None,
             "feedback": feedback,
@@ -224,6 +229,7 @@ def history(
         for (
             cid,
             question,
+            answer,
             model,
             cost,
             feedback,
