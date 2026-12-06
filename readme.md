@@ -12,7 +12,7 @@ It comes with a **React web interface** and a **FastAPI backend**, plus a comman
 ![YumQuest React Application](screenshots/img1.png)
 
 
-### Conversation History
+### Recent Conversation History
 ![YumQuest Answers and History](screenshots/img2.png)
 
 ## How it works
