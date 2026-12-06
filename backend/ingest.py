@@ -8,14 +8,15 @@ from dotenv import load_dotenv
 from pgvector.psycopg import register_vector
 from sentence_transformers import SentenceTransformer
 
-# -------------------------
-# Paths and configuration
-# -------------------------
+
+# =====================================
+# Configuration
+# =====================================
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BASE_DIR.parent
 
-load_dotenv(BASE_DIR.parent / ".env")
+load_dotenv(PROJECT_DIR / ".env")
 
 DB_URL = os.getenv(
     "DATABASE_URL",
@@ -24,58 +25,76 @@ DB_URL = os.getenv(
 
 DATA_FILE = PROJECT_DIR / "data" / "cleandata_recipes.json"
 
-# -------------------------
-# Load recipes
-# -------------------------
+MODEL_NAME = "all-MiniLM-L12-v2"
+
+
+# =====================================
+# Load recipe dataset
+# =====================================
 
 df = pd.read_json(DATA_FILE)
+
 recipes = df.to_dict(orient="records")
 
 if not recipes:
-    raise ValueError("No recipes found in JSON file")
+    raise ValueError("No recipes found in dataset")
 
-print(f"{len(recipes)} recipes loaded")
-print(f"Columns: {list(recipes[0].keys())}")
+print(f"Total recipes loaded: {len(recipes)}")
+print(f"Columns: {list(df.columns)}")
 
-# -------------------------
+
+# =====================================
 # Load embedding model
-# -------------------------
+# =====================================
 
-model = SentenceTransformer("all-MiniLM-L12-v2")
+print("\nLoading embedding model...")
 
-inserted_recipes = 0
+model = SentenceTransformer(MODEL_NAME)
 
-# -------------------------
-# Database insertion
-# -------------------------
+print("Embedding model loaded successfully!")
+
+
+# =====================================
+# Ingestion
+# =====================================
+
+inserted = 0
+skipped = 0
 
 with psycopg.connect(DB_URL) as conn:
 
-    conn.execute((BASE_DIR / "schema.sql").read_text())
     register_vector(conn)
 
     for i, recipe in enumerate(recipes, start=1):
 
         try:
-            title = recipe.get("title", "") or ""
-            tags = recipe.get("tags", "") or ""
-            ingredients = recipe.get("ingredients", "") or ""
-            direction = recipe.get("direction", "") or ""
 
-            if not title.strip():
+            title = str(recipe.get("title") or "").strip()
+            tags = str(recipe.get("tags") or "").strip()
+            ingredients = str(
+                recipe.get("ingredients") or ""
+            ).strip()
+            direction = str(
+                recipe.get("direction") or ""
+            ).strip()
+
+            if not title:
                 print(f"Skipping recipe {i}: missing title")
+                skipped += 1
                 continue
 
-            # Prepare embedding text
-            text = "\n".join(
-                str(part).strip()
-                for part in [title, tags, ingredients, direction]
-                if part and str(part).strip()
-            )
+            # Text used to generate semantic embeddings
+            text = "\n".join([
+                title,
+                tags,
+                ingredients,
+                direction
+            ])
 
             embedding = model.encode(
                 text,
-                convert_to_numpy=True
+                convert_to_numpy=True,
+                normalize_embeddings=True
             )
 
             result = conn.execute(
@@ -91,23 +110,39 @@ with psycopg.connect(DB_URL) as conn:
                     tags,
                     ingredients,
                     direction,
-                    embedding,
-                ),
+                    embedding
+                )
             )
 
-            if result.fetchone() is not None:
-                inserted_recipes += 1
+            if result.fetchone():
+                inserted += 1
+            else:
+                skipped += 1
 
             if i % 50 == 0:
-                print(f"Processed {i}/{len(recipes)} recipes")
+                print(
+                    f"Processed {i}/{len(recipes)} "
+                    f"| Inserted: {inserted} "
+                    f"| Skipped: {skipped}"
+                )
 
         except Exception as error:
             print(f"Error processing recipe {i}: {error}")
             raise
 
-print(f"\nTotal recipes in dataset: {len(recipes)}")
-print(f"New recipes inserted: {inserted_recipes}")
 
+# =====================================
+# Final report
+# =====================================
 
-### RUN THIS COMMAND to connect database :psql "postgresql://yumquest:yumquest@localhost:5434/yumquest"
-### for ingestion: python3 ingest.py
+with psycopg.connect(DB_URL) as conn:
+
+    total = conn.execute(
+        "SELECT COUNT(*) FROM recipes"
+    ).fetchone()[0]
+
+print("\n========== INGESTION COMPLETE ==========")
+print(f"Dataset recipes : {len(recipes)}")
+print(f"Inserted        : {inserted}")
+print(f"Skipped         : {skipped}")
+print(f"Database total  : {total}")

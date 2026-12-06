@@ -82,55 +82,295 @@ def get_conn():
     return conn
 
 
-# -------------------------
-# Recipe Retrieval
-# -------------------------
+
+# =====================================
+# QUERY CONSTRAINTS
+# =====================================
+
+def get_dietary_filter(query):
+    """
+    Detect explicit dietary restrictions.
+
+    Returns:
+        vegetarian
+        non_vegetarian
+        None
+    """
+
+    q = query.lower()
+
+    # Vegan requires its own verified classification.
+    # Do not assume vegetarian means vegan.
+    if any(term in q for term in [
+        "vegan",
+        "plant-based",
+        "plant based"
+    ]):
+        raise ValueError(
+            "Vegan filtering is not supported yet. "
+            "We need a separate vegan classification first."
+        )
+
+    # Check non-vegetarian before vegetarian.
+    if any(term in q for term in [
+        "non-vegetarian",
+        "non vegetarian",
+        "meat-based",
+        "meat based"
+    ]):
+        return "non_vegetarian"
+
+    if "vegetarian" in q:
+        return "vegetarian"
+
+    return None
 
 
-def search(query, k=TOP_K):
+# =====================================
+# SEMANTIC SEARCH
+# =====================================
+
+def semantic_search(query, k=10, dietary_type=None):
 
     embedder = get_embedder()
 
     query_vec = embedder.encode(
         query,
-        convert_to_numpy=True
-    )
-
-    vegetarian = any(
-        word in query.lower()
-        for word in ["vegetarian", "vegan", "plant-based"]
+        convert_to_numpy=True,
+        normalize_embeddings=True
     )
 
     with get_conn() as conn:
 
-        if vegetarian:
+        if dietary_type:
 
-            return conn.execute(
+            results = conn.execute(
                 """
-                SELECT id, title, tags, ingredients, direction
+                SELECT
+                    id,
+                    title,
+                    tags,
+                    ingredients,
+                    direction,
+                    1 - (embedding <=> %s) AS similarity
                 FROM recipes
-                WHERE
-                    ingredients !~* 
-                    '\\m(chicken|beef|pork|bacon|ham|sausage|chorizo|turkey|lamb|fish|salmon|tuna|shrimp|prawn|anchovy|meat)\M'
-                AND
-                    title !~*
-                    '\\m(chicken|beef|pork|bacon|ham|sausage|chorizo|turkey|lamb|fish|salmon|tuna|shrimp|prawn|anchovy|meat)\M'
+                WHERE embedding IS NOT NULL
+                AND dietary_type = %s
                 ORDER BY embedding <=> %s
                 LIMIT %s
                 """,
-                (query_vec, k),
+                (
+                    query_vec,
+                    dietary_type,
+                    query_vec,
+                    k
+                )
             ).fetchall()
 
-        return conn.execute(
+        else:
+
+            results = conn.execute(
+                """
+                SELECT
+                    id,
+                    title,
+                    tags,
+                    ingredients,
+                    direction,
+                    1 - (embedding <=> %s) AS similarity
+                FROM recipes
+                WHERE embedding IS NOT NULL
+                ORDER BY embedding <=> %s
+                LIMIT %s
+                """,
+                (
+                    query_vec,
+                    query_vec,
+                    k
+                )
+            ).fetchall()
+
+    return results
+
+
+
+# =====================================
+# KEYWORD SEARCH
+# =====================================
+
+
+def keyword_search(query, k=10, dietary_type=None):
+
+    with get_conn() as conn:
+
+        if dietary_type:
+
+            results = conn.execute(
+                """
+                SELECT
+                    id,
+                    title,
+                    tags,
+                    ingredients,
+                    direction,
+                    ts_rank_cd(
+                        search_vector,
+                        websearch_to_tsquery('english', %s)
+                    ) AS keyword_score
+                FROM recipes
+                WHERE search_vector @@
+                    websearch_to_tsquery('english', %s)
+                AND dietary_type = %s
+                ORDER BY keyword_score DESC
+                LIMIT %s
+                """,
+                (
+                    query,
+                    query,
+                    dietary_type,
+                    k
+                )
+            ).fetchall()
+
+        else:
+
+            results = conn.execute(
+                """
+                SELECT
+                    id,
+                    title,
+                    tags,
+                    ingredients,
+                    direction,
+                    ts_rank_cd(
+                        search_vector,
+                        websearch_to_tsquery('english', %s)
+                    ) AS keyword_score
+                FROM recipes
+                WHERE search_vector @@
+                    websearch_to_tsquery('english', %s)
+                ORDER BY keyword_score DESC
+                LIMIT %s
+                """,
+                (query, query, k)
+            ).fetchall()
+
+    return results
+
+
+
+# =====================================
+# HYBRID SEARCH WITH RRF
+# =====================================
+
+def hybrid_search(query, k=5, candidate_k=20,
+                dietary_type=None):
+
+    if dietary_type is None:
+        dietary_type = get_dietary_filter(query)
+
+    # Both retrieval methods receive identical constraints.
+    semantic_results = semantic_search(
+        query,
+        candidate_k,
+        dietary_type
+    )
+
+    keyword_results = keyword_search(
+        query,
+        candidate_k,
+        dietary_type
+    )
+
+    rrf_scores = {}
+
+    # Semantic ranking
+    for rank, recipe in enumerate(
+        semantic_results,
+        start=1
+    ):
+
+        recipe_id = recipe[0]
+
+        rrf_scores[recipe_id] = (
+            rrf_scores.get(recipe_id, 0)
+            + 1 / (60 + rank)
+        )
+
+    # Keyword ranking
+    for rank, recipe in enumerate(
+        keyword_results,
+        start=1
+    ):
+
+        recipe_id = recipe[0]
+
+        rrf_scores[recipe_id] = (
+            rrf_scores.get(recipe_id, 0)
+            + 1 / (60 + rank)
+        )
+
+    # Sort by combined RRF score.
+    ranked_ids = sorted(
+        rrf_scores,
+        key=rrf_scores.get,
+        reverse=True
+    )[:k]
+
+    if not ranked_ids:
+        return []
+
+    # Fetch complete recipe information.
+    with get_conn() as conn:
+
+        recipes = conn.execute(
             """
-            SELECT id, title, tags, ingredients, direction
+            SELECT
+                id,
+                title,
+                tags,
+                ingredients,
+                direction
             FROM recipes
-            ORDER BY embedding <=> %s
-            LIMIT %s
+            WHERE id = ANY(%s)
             """,
-            (query_vec, k),
+            (ranked_ids,)
         ).fetchall()
 
+    recipe_lookup = {
+        recipe[0]: recipe
+        for recipe in recipes
+    }
+
+    # Preserve RRF ordering.
+    return [
+        (
+            recipe_lookup[recipe_id],
+            rrf_scores[recipe_id]
+        )
+        for recipe_id in ranked_ids
+        if recipe_id in recipe_lookup
+    ]
+
+
+# =====================================
+# UNIFIED SEARCH ENTRY POINT
+# =====================================
+
+def search(query, k=TOP_K):
+
+    results = hybrid_search(
+        query=query,
+        k=k,
+        candidate_k=20
+    )
+
+    
+    # return recipe rows, not (recipe, score) pairs.
+    return [
+        recipe
+        for recipe, score in results
+    ]
 
 
 # -------------------------
@@ -364,18 +604,23 @@ def save_conversation(
 
 
 def save_feedback(conversation_id, value):
+
     if value not in (-1, 1):
         raise ValueError("Feedback must be -1 or 1")
 
     with get_conn() as conn:
-        conn.execute(
+
+        result = conn.execute(
             """
             UPDATE conversations
             SET feedback = %s
             WHERE id = %s
+            RETURNING id
             """,
             (value, conversation_id)
         )
+
+        return result.fetchone() is not None
 
 
 def recent_conversations(limit=5):
@@ -396,7 +641,7 @@ def recent_conversations(limit=5):
 # Main RAG Pipeline
 # -------------------------
 
-def answer_query(query):
+def answer_question(query):
 
     query = query.strip()
 
@@ -434,3 +679,26 @@ def answer_query(query):
         "cost": cost,
         "seconds": total_time
     }
+
+
+
+
+# if __name__ == "__main__":
+
+#     query = "high protein vegetarian dinner with chickpeas"
+
+#     print("\n========== SEMANTIC SEARCH ==========")
+
+#     for recipe in semantic_search(query, 5):
+#         print(recipe[1])
+
+#     print("\n========== KEYWORD SEARCH ==========")
+
+#     for recipe in keyword_search("chickpeas", 5):
+#         print(recipe[1])
+
+#     print("\n========== HYBRID SEARCH ==========")
+
+#     for recipe, score in hybrid_search(query, 5):
+#         print(f"{recipe[1]} | RRF Score: {score:.5f}")
+
